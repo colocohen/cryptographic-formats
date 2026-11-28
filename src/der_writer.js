@@ -351,13 +351,32 @@ function private_(n, content, constructed) {
 }
 
 function class_tlv(cls, n, content, constructed) {
-  if (n < 0 || n > 30) {
-    fail('high-tag-number',
-      'tag number ' + n + ' needs the multi-octet form, which this writer ' +
-      'does not produce');
-  }
+  return tagged(cls, n, constructed === true, content);
+}
 
-  return tlv(cls | n | (constructed ? T.CONSTRUCTED : 0), to_array(content));
+// ⚠ TAG NUMBERS ABOVE 30 TAKE THE MULTI-OCTET FORM (X.690 8.1.2.4), AND
+// explicit() AND implicit() WROTE WRONG BYTES FOR THEM, SILENTLY (DECISIONS
+// 48).
+//
+// They OR'd the number into the one identifier octet: [31] became 0xbf -
+// "the number follows" - with nothing following, and [704] (Android's
+// KeyDescription, [704] to [724]) became 0xe0, PRIVATE [0]. Reported from
+// ca-manager. application() and private_() refused such numbers instead.
+// Now all four go through here: up to 30 in the octet, from 31 the low five
+// bits all set and the number in base 128 after it.
+function identifier(cls, n, constructed) {
+  if (typeof n !== 'number' || n < 0 || Math.floor(n) !== n ||
+      n > 9007199254740991) {
+    fail('bad-tag-number', 'a tag number is a non-negative integer, got ' + n);
+  }
+  var first = cls | (constructed ? T.CONSTRUCTED : 0);
+  return n <= 30 ? [first | n] : [first | 0x1f].concat(base128(n));
+}
+
+function tagged(cls, n, constructed, content) {
+  var body = to_array(content);
+  return identifier(cls, n, constructed).concat(encode_length(body.length))
+    .concat(body);
 }
 
 function boolean_(value) {
@@ -692,7 +711,7 @@ function set(parts) {
 
 // [n] EXPLICIT wraps an already-encoded value, keeping its original tag.
 function explicit(n, content) {
-  return tlv(T.CLASS_CONTEXT | T.CONSTRUCTED | n, content);
+  return tagged(T.CLASS_CONTEXT, n, true, content);
 }
 
 // [n] IMPLICIT replaces the value's tag with the context tag, keeping the
@@ -704,17 +723,22 @@ function implicit(n, encoded) {
   var original_tag = bytes[0];
   var constructed = (original_tag & T.CONSTRUCTED) !== 0;
 
-  // Skip tag, then the length field, to reach the content.
+  // Skip the tag - more than one octet when its number is above 30 - then
+  // the length field, to reach the content.
   var i = 1;
+  if ((original_tag & 0x1f) === 0x1f) {
+    while ((bytes[i] & 0x80) !== 0) {
+      i += 1;
+    }
+    i += 1;
+  }
   var first = bytes[i];
   i += 1;
   if ((first & 0x80) !== 0) {
     i += (first & 0x7F);
   }
 
-  var content = bytes.slice(i);
-  var tag = T.CLASS_CONTEXT | n | (constructed ? T.CONSTRUCTED : 0);
-  return tlv(tag, content);
+  return tagged(T.CLASS_CONTEXT, n, constructed, bytes.slice(i));
 }
 
 export {

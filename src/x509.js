@@ -729,6 +729,8 @@ var HANDLERS = {
   ext_sct_list:          sct_list,
   ext_precert_poison:    precert_poison,
 
+  ext_acmeIdentifier:    acme_identifier,
+
   // A device's attestation (device_attestation.js, DECISIONS 34).
   ext_appleNonce:        function (v) { return DEVICE.apple_nonce(v); },
   ext_appleSerialNumber: apple_text,
@@ -950,6 +952,45 @@ function warn(code, detail) {
     fail(code, detail);
   }
   WARNINGS.push({ code: code, detail: detail });
+}
+
+// RFC 8737 3, tls-alpn-01's certificate (DECISIONS 47):
+//
+//   id-pe-acmeIdentifier OBJECT IDENTIFIER ::= { id-pe 31 }
+//   Authorization ::= OCTET STRING (SIZE (32))  -- SHA-256 of the key
+//                                                  authorization
+//
+// `parsed` is the 32 bytes; the hash is the caller's to compute and compare.
+//
+// Neither violation refuses the certificate - both are warnings, and the
+// ACME server decides (ca-manager refuses both in tls-alpn-01):
+//
+//   acme-identifier-not-critical  RFC 8737 3 says MUST be critical. The
+//       value still has one reading.
+//   bad-acme-identifier           not an OCTET STRING of 32 bytes: there is
+//       no value, so `parsed` is null. Not refused, because before this
+//       reader existed such a certificate parsed - the extension was raw
+//       bytes - and naming an extension should not make a certificate
+//       that read yesterday unreadable today.
+function acme_identifier(value, entry) {
+  var digest = null;
+  try {
+    digest = DER.read(value, function (r) { return r.read_octet_string(); });
+  } catch (e) {
+    digest = null;
+  }
+  if (digest === null || digest.length !== 32) {
+    warn('bad-acme-identifier', 'acmeIdentifier is an OCTET STRING of 32 ' +
+      'bytes, the SHA-256 of the key authorization (RFC 8737 3); ' +
+      (digest === null ? 'this is not an OCTET STRING'
+        : 'this one has ' + digest.length));
+    return null;
+  }
+  if (entry.critical !== true) {
+    warn('acme-identifier-not-critical',
+      'RFC 8737 3: the acmeIdentifier extension MUST be critical');
+  }
+  return digest;
 }
 
 // 'subjectAltName' as x509_build and the parsed entries name it, the

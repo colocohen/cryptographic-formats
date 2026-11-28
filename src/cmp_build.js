@@ -31,7 +31,7 @@ import * as W from './der_writer.js';
 import * as OID from './oid.js';
 import * as CMP from './cmp.js';
 import { status_info_to_der, algorithm_to_der, general_name_to_der,
-  number_bytes as pkix_number_bytes } from './pkix.js';
+  number_bytes as pkix_number_bytes, table_name } from './pkix.js';
 
 import { make_fail_here } from './commons/fail.js';
 import { to_bytes, int_bytes } from './commons/bytes.js';
@@ -252,14 +252,17 @@ function info_der(info, i) {
     fail_cmp('bad-info', 'info ' + i + ' is { type, value }');
   }
   var dotted = /^\d+(\.\d+)+$/.test(info.type);
+  // caCerts or it_caCerts, as cmp.js reads it or as the OID table names it
+  // (DECISIONS 51).
+  var type = table_name('it_', info.type);
   var oid;
   try {
-    oid = dotted ? OID.from_string(info.type) : OID.by_name('it_' + info.type);
+    oid = dotted ? OID.from_string(info.type) : OID.by_name('it_' + type);
   } catch (e) {
     fail_cmp('unknown-info-type', '"' + info.type + '" is not an InfoType this library names; ' +
       'pass its dotted OID and the value\'s DER');
   }
-  var name = dotted ? null : info.type;
+  var name = dotted ? null : type;
   var v = info.value;
   var value = null;
 

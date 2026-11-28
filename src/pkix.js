@@ -429,6 +429,22 @@ function assemble_signed(tbs, signature, family_fail) {
 // ones; there were 54. These are writers shared by writers, which is the
 // safe direction.
 
+// ⚠ A NAME WITH THE OID TABLE'S PREFIX OR WITHOUT IT (DECISIONS 51).
+//
+// The table keeps extensions, purposes and CMP InfoTypes apart with a prefix
+// - ext_subjectAltName, eku_serverAuth, it_caCerts - and the readers return
+// the name without it. Builders added the prefix themselves, so the
+// table's own name failed: extKeyUsage ['eku_tcgKpAIKCertificate'] was
+// "not a known extended key usage" (reported from ca-manager), as were
+// ext_subjectAltName as an x509_build key and it_caCerts in cmp_build -
+// while x509.extension and the CRL and attrcert builders accepted
+// ext_ names. Every builder takes both now. No name in any of these sets
+// begins with its own prefix, so there is one reading.
+function table_name(prefix, name) {
+  return typeof name === 'string' && name.indexOf(prefix) === 0
+    ? name.slice(prefix.length) : name;
+}
+
 // "subjectAltName", "ext_subjectAltName" or a dotted OID.
 function extension_oid(name, fail) {
   try {
@@ -785,7 +801,8 @@ var CRITICAL_BY_DEFAULT = {
   authorityKeyId:    false,     // 4.2.1.1 - MUST NOT be critical
   certificatePolicy: false,
   crlDistribution:   false,
-  authorityInfoAccess: false    // 4.2.2.1 - MUST NOT be critical
+  authorityInfoAccess: false,   // 4.2.2.1 - MUST NOT be critical
+  acmeIdentifier:    true       // RFC 8737 3 - MUST be critical
 };
 
 // RFC 5280 4.2.1.3, in bit order. The order IS the encoding.
@@ -800,7 +817,7 @@ var KEY_USAGE_ORDER = [
 // spelling this table used, is still taken (oid.js's alias).
 var EKU_NAMES = {};
 ['serverAuth', 'clientAuth', 'codeSigning', 'emailProtection', 'timeStamping',
-  'OCSPSigning', 'anyExtendedKeyUsage'].forEach(function (n) {
+  'OCSPSigning', 'anyExtendedKeyUsage', 'tcgKpAIKCertificate'].forEach(function (n) {
   EKU_NAMES[n] = OID.to_string(OID.by_name('eku_' + n));
 });
 
@@ -882,11 +899,12 @@ var WRITERS = {
         return W.oid(OID.from_string(name));
       }
       try {
-        return W.oid(OID.by_name('eku_' + name));
+        return W.oid(OID.by_name('eku_' + table_name('eku_', name)));
       } catch (e) {
         fail_pkix('unknown-eku',
-          '"' + name + '" is not a known extended key usage. Pass a dotted ' +
-          'OID for one this library does not name.');
+          '"' + name + '" is not a known extended key usage (the names are ' +
+          Object.keys(EKU_NAMES).join(', ') + '). Pass a dotted OID for one ' +
+          'this library does not name.');
       }
     }));
   },
@@ -1026,7 +1044,18 @@ var WRITERS = {
   appleOsVersion: apple_text,
   appleSepOsVersion: apple_text,
   appleLlbVersion: apple_text,
-  appleFreshnessCode: function (v) { return to_bytes(v); }
+  appleFreshnessCode: function (v) { return to_bytes(v); },
+  // RFC 8737 3: OCTET STRING (SIZE (32)), the SHA-256 the caller computed
+  // over the key authorization. Always critical - see MUST_BE_CRITICAL.
+  acmeIdentifier: function (v) {
+    var digest = to_bytes(v);
+    if (digest.length !== 32) {
+      fail_pkix('bad-acme-identifier', 'acmeIdentifier is the 32-byte ' +
+        'SHA-256 of the key authorization (RFC 8737 3), got ' +
+        digest.length + ' bytes');
+    }
+    return W.octet_string(digest);
+  }
 };
 
 function apple_text(v) {
@@ -1086,28 +1115,32 @@ function certificate_extensions_to_der(extensions, parts) {
   }
 
   var out = [];
-  var name;
+  var seen = {};
+  var key;
 
-  for (name in extensions) {
-    if (!Object.prototype.hasOwnProperty.call(extensions, name)) {
+  for (key in extensions) {
+    if (!Object.prototype.hasOwnProperty.call(extensions, key)) {
       continue;
     }
 
-    var value = extensions[name];
+    var value = extensions[key];
 
     if (value === null || value === undefined) {
       continue;
     }
 
-    // A caller may pass { critical, value } to override the default.
-    var explicit_critical = null;
-    var payload = value;
-
-    if (value && typeof value === 'object' && !Array.isArray(value) &&
-        value.value !== undefined && value.critical !== undefined) {
-      explicit_critical = value.critical === true;
-      payload = value.value;
+    // subjectAltName and ext_subjectAltName are one extension: given both,
+    // which one is meant cannot be told, and RFC 5280 4.2 allows it once.
+    var name = table_name('ext_', key);
+    if (seen[name] !== undefined) {
+      fail_pkix('duplicate-extension', '"' + seen[name] + '" and "' + key +
+        '" are the same extension');
     }
+    seen[name] = key;
+
+    var wrapped = unwrap_extension(name, value);
+    var explicit_critical = wrapped.critical;
+    var payload = wrapped.payload;
 
     out.push(named_extension_to_der(name, payload, explicit_critical, parts));
   }
@@ -1119,8 +1152,53 @@ function certificate_extensions_to_der(extensions, parts) {
   return W.sequence(out);
 }
 
+// ⚠ { value } AND { value, critical } (DECISIONS 47).
+//
+// A caller may wrap an extension's value to set its criticality. The wrapper
+// was recognised only with BOTH fields, so { value: [...] } alone went to the
+// writer as the value itself - and subjectAltName said it "needs at least one
+// name" when one had been passed (reported from ca-manager). Now:
+//
+//   { value }            the default criticality
+//   { value, critical }  critical must be a boolean - the string "true" is
+//                        refused, not read as false
+//   { critical }         refused: there is nothing to write
+//
+// It cannot be read two ways: no writer's own value is an object with a
+// `value` or `critical` field (basicConstraints has ca and path_length,
+// nameConstraints permitted and excluded, and so on).
+function unwrap_extension(name, value) {
+  var own = Object.prototype.hasOwnProperty;
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      value instanceof Uint8Array ||
+      (!own.call(value, 'value') && !own.call(value, 'critical'))) {
+    return { critical: null, payload: value };
+  }
+  if (value.critical !== undefined && typeof value.critical !== 'boolean') {
+    fail_pkix('bad-critical', name + ': critical is true or false, got ' +
+      JSON.stringify(value.critical));
+  }
+  if (value.value === undefined) {
+    fail_pkix('missing-value', name + ' is given as { critical } with no ' +
+      'value: pass { value, critical }, or the value itself');
+  }
+  return { critical: value.critical === undefined ? null : value.critical,
+           payload: value.value };
+}
+
+// Extensions a standard says MUST be critical and nothing sends otherwise:
+// critical: false is refused rather than written. (nameConstraints and the
+// policy ones also say MUST, but deployed certificates carry them
+// non-critical, and the override stays.)
+var MUST_BE_CRITICAL = { acmeIdentifier: 'RFC 8737 3' };
+
 function named_extension_to_der(name, value, explicit_critical, parts) {
   var writer = WRITERS[name];
+
+  if (explicit_critical === false && MUST_BE_CRITICAL[name] !== undefined) {
+    fail_pkix('must-be-critical', name + ' MUST be critical (' +
+      MUST_BE_CRITICAL[name] + ')');
+  }
 
   if (writer === undefined) {
     // ⚠ RAW BYTES ARE ACCEPTED FOR EXTENSIONS THIS MODULE DOES NOT WRITE.
@@ -1231,6 +1309,7 @@ export {
   as_date,
   validity_days,
   extension_oid,
+  table_name,
   extension_to_der,
   raw_extensions_to_der,
   validity_to_der,

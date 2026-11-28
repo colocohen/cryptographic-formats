@@ -42,6 +42,19 @@ function latin1(bytes) {
 var UNIT_CHUNK = 8192;
 
 function decode_utf8(bytes, fail, pos) {
+  // ASCII is its own UTF-8, with nothing to validate: no buffer, one call
+  // (DECISIONS 52, from ca-manager). Most of what is decoded - host names,
+  // JSON keys, CBOR map keys - is ASCII. Up to one chunk, as below.
+  if (bytes.length <= UNIT_CHUNK) {
+    var k = 0;
+    while (k < bytes.length && bytes[k] < 0x80) {
+      k += 1;
+    }
+    if (k === bytes.length) {
+      return String.fromCharCode.apply(null, bytes);
+    }
+  }
+
   var pieces = [];
   // At most one unit per byte (and two for a 4-byte sequence, which takes
   // four bytes) - so a short string gets a short buffer: allocating the

@@ -34,6 +34,7 @@
 
 import * as CBOR from './cbor_reader.js';
 import * as COSE from './cose.js';
+import * as TPM from './tpm.js';
 
 import { make_fail_here } from './commons/fail.js';
 import { to_bytes, hex, concat_bytes } from './commons/bytes.js';
@@ -202,8 +203,23 @@ function format_aaguid(bytes) {
 //     fmt:      text,
 //     attStmt:  map,
 //     authData: bstr }
-function from_cbor(input) {
+//
+// ⚠ ACME OMITS authData (DECISIONS 49). draft-ietf-acme-device-attest-10
+// section 5: it "has no meaning in the ACME context and SHOULD be omitted" -
+// the RP ID hash and the flags belong to a browser. Required by default, as
+// WebAuthn requires it; with { auth_data: 'optional' } an object without it
+// reads, auth_data and auth_data_bytes are null, and the statement is still
+// checked. signing_input then refuses: what packed and android-key sign is
+// authData || clientDataHash, and there is no authData to sign.
+function from_cbor(input, options) {
   var bytes = to_bytes(input);
+  var auth_optional = options !== undefined && options !== null &&
+    options.auth_data === 'optional';
+  if (options !== undefined && options !== null &&
+      options.auth_data !== undefined && options.auth_data !== 'optional' &&
+      options.auth_data !== 'required') {
+    fail('bad-options', "auth_data is 'required' or 'optional'");
+  }
 
   var pairs = CBOR.read(bytes, function (r) {
     return r.read_map(0);
@@ -214,8 +230,12 @@ function from_cbor(input) {
   if (typeof m.fmt !== 'string') {
     fail('missing-fmt', 'an attestation object needs a fmt');
   }
-  if (!(m.authData instanceof Uint8Array)) {
-    fail('missing-auth-data', 'an attestation object needs authData bytes');
+  if (m.authData === undefined && auth_optional) {
+    m.authData = null;
+  } else if (!(m.authData instanceof Uint8Array)) {
+    fail('missing-auth-data', 'an attestation object needs authData bytes' +
+      (m.authData === undefined ? " - ACME's device-attest-01 omits it: " +
+        "pass { auth_data: 'optional' }" : ''));
   }
   if (m.attStmt === undefined) {
     fail('missing-att-stmt', 'an attestation object needs an attStmt');
@@ -226,7 +246,7 @@ function from_cbor(input) {
       'unrecognised attestation format "' + m.fmt + '"');
   }
 
-  var auth = auth_data_from_bytes(m.authData);
+  var auth = m.authData === null ? null : auth_data_from_bytes(m.authData);
 
   var out = {
     fmt:        m.fmt,
@@ -286,6 +306,11 @@ function check_statement(att) {
     }
   }
 
+  if (att.fmt === 'tpm') {
+    // W3C 8.3's syntax; tpm.js reads certInfo and pubArea (DECISIONS 50).
+    TPM.check_statement(s, fail);
+  }
+
   if (att.fmt === 'fido-u2f') {
     if (!(s.sig instanceof Uint8Array)) {
       fail('missing-signature',
@@ -323,6 +348,13 @@ function signing_input(att, client_data_hash) {
       (hash.length > 100
         ? ' - this looks like the JSON itself rather than its hash'
         : ''));
+  }
+
+  if (att.auth_data_bytes === null) {
+    fail('missing-auth-data', 'this attestation object has no authData, and ' +
+      'the attestation signature covers authData || clientDataHash. In ' +
+      "ACME's device-attest-01 the format's own field carries the binding " +
+      '(apple: the nonce; tpm: certInfo\'s extraData)');
   }
 
   if (att.fmt === 'fido-u2f') {
@@ -607,6 +639,14 @@ function check_options(options) {
             detail: name + ' is a ' + COSE.ALG[String(param.alg)].kind +
                     ' algorithm, and an authenticator will ignore the entry ' +
                     'without saying so'
+          });
+        } else if (COSE.ALG[String(param.alg)].weak === true) {
+          // RS1: registered only so TPMs that sign with SHA-1 can attest
+          // (RFC 8812 2) - offered, it is chosen by whoever supports it.
+          problems.push({
+            code: 'weak-algorithm',
+            detail: name + ' signs with SHA-1; RFC 8812 registers it for ' +
+                    'TPM attestation only'
           });
         }
       }

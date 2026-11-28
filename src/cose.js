@@ -22,7 +22,7 @@
 import * as CBOR from './cbor_reader.js';
 import * as W from './cbor_writer.js';
 
-import { to_bytes } from './commons/bytes.js';
+import { to_bytes, strip_leading_zeros } from './commons/bytes.js';
 import { make_fail_here } from './commons/fail.js';
 import { encode_utf8 } from './commons/encode_text.js';
 
@@ -98,6 +98,9 @@ var KEY_LABEL = {
   d:      -4
 };
 
+// RFC 8230 4, kty RSA's own labels.
+var RSA_LABEL = { n: -1, e: -2, d: -3 };
+
 var KTY = {
   OKP:       1,
   EC2:       2,
@@ -143,6 +146,10 @@ var ALG = {
   '-37':  { name: 'PS256',  kind: 'signature', crv: null },
   '-38':  { name: 'PS384',  kind: 'signature', crv: null },
   '-39':  { name: 'PS512',  kind: 'signature', crv: null },
+  // RFC 8812 2: RSASSA-PKCS1-v1_5 with SHA-1, registered for WebAuthn because
+  // TPMs sign with it (DECISIONS 49). SHA-1 - `weak`, and "Deprecated" in
+  // the IANA registry.
+  '-65535': { name: 'RS1',  kind: 'signature', crv: null, weak: true },
 
   // --- content encryption, RFC 9053 table 5 and 6 ------------------------
   //
@@ -261,10 +268,7 @@ function key_from_cbor(input) {
 
   if (kty === KTY.EC2) { return ec2_key(m); }
   if (kty === KTY.OKP) { return okp_key(m); }
-  if (kty === KTY.RSA) {
-    fail('unsupported-kty',
-      'RSA COSE keys are not read by this module yet');
-  }
+  if (kty === KTY.RSA) { return rsa_key(m); }
   if (kty === KTY.Symmetric) {
     fail('symmetric-key',
       'kty Symmetric is a secret, not a key this module returns as a point');
@@ -319,6 +323,57 @@ function ec2_key(m) {
   }
 
   return out;
+}
+
+// ⚠ RSA (kty 3, RFC 8230 4): n is label -1 and e is -2 - the numbers EC2
+// uses for crv and x. These were refused, and every Windows Hello
+// credential is RS256, so no TPM attestation on Windows could be read
+// (found on py_webauthn's samples, DECISIONS 50).
+//
+// The key comes back in jwk.js's shape - rsa: { n, e } and no point - which
+// spki.to_der writes as SubjectPublicKeyInfo. Public keys only: a private
+// RSA COSE_Key (d, p, q, ...) is refused, as this module returns no RSA
+// private key anywhere. n and e are unsigned big-endian with no leading
+// zero, as in a JWK (RFC 8230 4 points to RFC 7517's encoding); a leading
+// zero is a second encoding of the same number, and refused.
+function rsa_key(m) {
+  var n = m[RSA_LABEL.n];
+  var e = m[RSA_LABEL.e];
+
+  [[n, 'n'], [e, 'e']].forEach(function (p) {
+    if (p[0] === undefined) {
+      fail('missing-member', 'an RSA COSE_Key requires ' + p[1]);
+    }
+    if (!(p[0] instanceof Uint8Array) || p[0].length === 0) {
+      fail('bad-member', p[1] + ' must be a non-empty byte string');
+    }
+    if (p[0][0] === 0x00) {
+      fail('non-canonical-parameter', p[1] + ' has a leading zero octet');
+    }
+  });
+  if (m[RSA_LABEL.d] !== undefined) {
+    fail('private-key', 'a private RSA COSE_Key is not read here');
+  }
+
+  var alg = m[KEY_LABEL.alg];
+  if (alg !== undefined) {
+    var entry = typeof alg === 'number' ? ALG[String(alg)] : undefined;
+    if (entry === undefined || !/^(RS|PS)\d/.test(entry.name)) {
+      fail('alg-kty-mismatch', 'an RSA COSE_Key with alg ' + alg +
+        ', which is not an RSA algorithm');
+    }
+  }
+
+  return {
+    algorithm:  'rsaEncryption',
+    curve:      null,
+    point:      null,
+    scalar:     null,
+    rsa:        { n: n, e: e },
+    kid:        m[KEY_LABEL.kid] || null,
+    alg:        alg_name(alg),
+    private:    false
+  };
 }
 
 function okp_key(m) {
@@ -478,9 +533,17 @@ function key_to_cbor(key) {
     if (key.scalar) {
       pairs.push([W.int(KEY_LABEL.d), W.bytes(key.scalar)]);
     }
+  } else if (key.algorithm === 'rsaEncryption' && key.rsa && key.rsa.n &&
+             key.rsa.e) {
+    // RFC 8230 4: n and e as unsigned big-endian, leading zeros dropped -
+    // a key from spki.from_der carries DER's sign octet.
+    pairs.push([W.int(KEY_LABEL.kty), W.int(KTY.RSA)]);
+    pairs.push([W.int(RSA_LABEL.n), W.bytes(strip_leading_zeros(to_bytes(key.rsa.n)))]);
+    pairs.push([W.int(RSA_LABEL.e), W.bytes(strip_leading_zeros(to_bytes(key.rsa.e)))]);
   } else {
     fail('unsupported-algorithm',
-      'cannot write algorithm ' + key.algorithm + ' as a COSE_Key');
+      'cannot write algorithm ' + key.algorithm + ' as a COSE_Key' +
+      (key.algorithm === 'rsaEncryption' ? ' without rsa: { n, e }' : ''));
   }
 
   if (key.kid) {

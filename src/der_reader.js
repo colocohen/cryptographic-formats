@@ -955,9 +955,20 @@ function days_in_month(year, month) {
 // Context-specific tagging
 // ---------------------------------------------------------------------------
 
+// The number in one identifier octet: up to 30. A larger one is read with
+// read_high_tag (Android's [704] to [724] are), and saying so here beats the
+// "expected 0x2e0" a tag OR'd past its octet produced (DECISIONS 48).
+function low_tag_number(pos, n) {
+  if (typeof n !== 'number' || n < 0 || n > 30 || Math.floor(n) !== n) {
+    fail(pos, 'high-tag-number', 'tag [' + n + '] is above 30 and takes the ' +
+      'multi-octet form: read it with read_high_tag');
+  }
+}
+
 // [n] EXPLICIT wraps the original value: the context tag is constructed, and
 // the real tag is inside. Returns a reader bounded to the wrapper's content.
 Reader.prototype.read_explicit = function (n) {
+  low_tag_number(this.pos, n);
   var tag = T.CLASS_CONTEXT | T.CONSTRUCTED | n;
   return this._read_tlv(tag);
 };
@@ -967,6 +978,7 @@ Reader.prototype.read_explicit = function (n) {
 // why implicit tagging cannot be handled generically and why field tables
 // carry the type: getting it wrong reads the right bytes as the wrong thing.
 Reader.prototype.read_implicit = function (n, base_tag) {
+  low_tag_number(this.pos, n);
   var constructed = (base_tag & T.CONSTRUCTED) !== 0;
   var tag = T.CLASS_CONTEXT | n | (constructed ? T.CONSTRUCTED : 0);
 

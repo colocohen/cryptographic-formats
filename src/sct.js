@@ -37,6 +37,7 @@ import * as OID from './oid.js';
 
 import { make_fail_here } from './commons/fail.js';
 import { to_bytes, hex, der_wrap } from './commons/bytes.js';
+import { be_reader } from './commons/be_reader.js';
 
 var fail = make_fail_here('sct');
 
@@ -98,78 +99,11 @@ function algorithm_name(hash, signature) {
 // decided by the field's declared maximum. Reading one with the other
 // produces values that are wrong in ways that sometimes parse.
 //
-// It lives here rather than in commons because this is the only format in
-// the library that uses it - and a TLS reader in commons would invite
-// somebody to reach for it from a DER path.
+// It lived here while this was the only format that used it; TPM 2.0's
+// marshalling is the same shape, so it is commons/be_reader.js now, bound
+// to this module's errors (DECISIONS 50).
 function tls_reader(bytes, base) {
-  var pos = 0;
-
-  function need(n, what) {
-    if (pos + n > bytes.length) {
-      fail('truncated',
-        'expected ' + n + ' bytes for ' + what + ' at offset ' +
-        (base + pos) + ', ' + (bytes.length - pos) + ' remain');
-    }
-  }
-
-  return {
-    u8: function (what) {
-      need(1, what);
-      return bytes[pos++];
-    },
-
-    u16: function (what) {
-      need(2, what);
-      var v = (bytes[pos] << 8) | bytes[pos + 1];
-      pos += 2;
-      return v;
-    },
-
-    // ⚠ 64 BITS, AND JAVASCRIPT NUMBERS HOLD 53.
-    //
-    // The timestamp is milliseconds since the epoch, so the top 11 bits stay
-    // zero until the year 287396 - but reading it with a shift would silently
-    // wrap. Multiplication keeps every bit that matters and the high half is
-    // checked rather than assumed.
-    u64: function (what) {
-      need(8, what);
-
-      var high = (bytes[pos] * 0x1000000) + (bytes[pos + 1] << 16) +
-                 (bytes[pos + 2] << 8) + bytes[pos + 3];
-      var low  = (bytes[pos + 4] * 0x1000000) + (bytes[pos + 5] << 16) +
-                 (bytes[pos + 6] << 8) + bytes[pos + 7];
-      pos += 8;
-
-      if (high > 0x1FFFFF) {
-        fail('timestamp-too-large',
-          'the timestamp exceeds what a JavaScript number holds exactly');
-      }
-
-      return high * 0x100000000 + low;
-    },
-
-    bytes: function (n, what) {
-      need(n, what);
-      var out = bytes.subarray(pos, pos + n);
-      pos += n;
-      return out;
-    },
-
-    // A vector with a two-byte length prefix, which is every variable-length
-    // field in RFC 6962.
-    vector16: function (what) {
-      var length = this.u16(what + ' length');
-      return this.bytes(length, what);
-    },
-
-    remaining: function () {
-      return bytes.length - pos;
-    },
-
-    at: function () {
-      return base + pos;
-    }
-  };
+  return be_reader(bytes, base, fail);
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +184,7 @@ function read_sct(bytes) {
   // library is a list that is wrong within months.
   var log_id = r.bytes(32, 'LogID');
 
-  var timestamp = r.u64('timestamp');
+  var timestamp = r.u64('timestamp', 'timestamp-too-large');
   var extensions = r.vector16('CtExtensions');
 
   var hash = r.u8('hash algorithm');

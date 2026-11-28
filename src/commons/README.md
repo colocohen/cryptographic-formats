@@ -26,6 +26,7 @@ between them — which passes.
 | `bytes.js` | everything | coercion, comparison and joining - `append` grows a writer's octet array in place, the linear way (`out = out.concat(part)` in a loop is quadratic); not part of any encode/decode pair |
 | `fail.js` | everything | builds an error. A mistake makes every refusal report the wrong thing, which is loud |
 | `decode_text.js` | **readers only** | two decoders cannot cancel each other out |
+| `be_reader.js` | **readers only** | big-endian fields and two-byte-length vectors, for formats that are not DER: SCTs (sct.js) and TPM 2.0 structures (tpm.js). No writer in the library uses it, so it cannot cancel one out |
 | `encode_text.js` | **writers only** | two encoders cannot either. Holds `code_points`, the surrogate-pairing walk UTF-8 and UCS-4 share |
 | `limits.js` | everything | validation only: ceilings on values an attacker chooses and the caller pays for (iteration counts). Produces nothing, so it cannot cancel out |
 | `crc24.js` | everything | OpenPGP's armour checksum - a checksum over bytes, not one half of an encode/decode pair. The armour from gpg and from RFC 9580's appendix A checks it independently |

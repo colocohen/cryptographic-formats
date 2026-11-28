@@ -281,6 +281,11 @@ var DOTTED = {
   organizationName:   '2.5.4.10',
   organizationalUnit: '2.5.4.11',
   emailAddress:       '1.2.840.113549.1.9.1',
+  // TCG EK Credential Profile 3.2.9: the TPM in an AK or EK certificate's
+  // subjectAltName directoryName (tcg-at-tpmManufacturer and so on).
+  tpmManufacturer:    '2.23.133.2.1',
+  tpmModel:           '2.23.133.2.2',
+  tpmVersion:         '2.23.133.2.3',
 
   // ---------------------------------------------------------------------
   // X.520 name attributes
@@ -358,7 +363,9 @@ var DOTTED = {
   mgf1:                   '1.2.840.113549.1.1.8',  // pkcs1-MGF
   pSpecified:             '1.2.840.113549.1.1.9',  // rsaOAEP-pSpecified
   ecdsaWithSHA1:          '1.2.840.10045.4.1',  // ecdsaWithSHA1
-  dsaWithSHA1:            '1.2.840.10040.4.3',  // dsaWithSha1
+  // (dsa and secp224r1 were listed here a second time, with the same
+  // values as above; removed - DECISIONS 52.)
+  dsaWithSHA1:           '1.2.840.10040.4.3',  // dsaWithSha1
   dsaWithSHA224:          '2.16.840.1.101.3.4.3.1',  // dsaWithSha224
   dsaWithSHA256:          '2.16.840.1.101.3.4.3.2',  // dsaWithSha256
   // ⚠ THE dumpasn1 CROSS-CHECK CAUGHT A TRANSCRIPTION ERROR HERE.
@@ -417,6 +424,8 @@ var DOTTED = {
   // Attest nonce, its Managed Device Attestation values, and Android's
   // KeyDescription.
   ext_appleNonce:        '1.2.840.113635.100.8.2',
+  // RFC 8737 tls-alpn-01: SHA-256 of the key authorization (DECISIONS 47).
+  ext_acmeIdentifier:    '1.3.6.1.5.5.7.1.31',
   ext_appleSerialNumber: '1.2.840.113635.100.8.9.1',
   ext_appleUdid:         '1.2.840.113635.100.8.9.2',
   ext_appleOsVersion:    '1.2.840.113635.100.8.10.1',
@@ -515,6 +524,9 @@ var DOTTED = {
   eku_OCSPSigning:       '1.3.6.1.5.5.7.3.9',
   // RFC 5280 4.2.1.12's "any purpose" - missing, so it came back dotted.
   eku_anyExtendedKeyUsage: '2.5.29.37.0',
+  // TCG EK Credential Profile: an Attestation Identity Key's certificate,
+  // which WebAuthn's tpm format requires (W3C 8.3.1; DECISIONS 50).
+  eku_tcgKpAIKCertificate: '2.23.133.8.3',
 
   // CMP InfoTypeAndValue types (id-it), RFC 4210 5.3.19 and RFC 9480 - in
   // a header's generalInfo and in genm / genp.
