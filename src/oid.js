@@ -358,7 +358,6 @@ var DOTTED = {
   mgf1:                   '1.2.840.113549.1.1.8',  // pkcs1-MGF
   pSpecified:             '1.2.840.113549.1.1.9',  // rsaOAEP-pSpecified
   ecdsaWithSHA1:          '1.2.840.10045.4.1',  // ecdsaWithSHA1
-  dsa:                    '1.2.840.10040.4.1',  // dsa
   dsaWithSHA1:            '1.2.840.10040.4.3',  // dsaWithSha1
   dsaWithSHA224:          '2.16.840.1.101.3.4.3.1',  // dsaWithSha224
   dsaWithSHA256:          '2.16.840.1.101.3.4.3.2',  // dsaWithSha256
@@ -387,7 +386,6 @@ var DOTTED = {
   ct_tstInfo:             '1.2.840.113549.1.9.16.1.4',  // tSTInfo
   aa_timeStampToken:      '1.2.840.113549.1.9.16.2.14',  // timeStampToken
   sect163k1:              '1.3.132.0.1',  // sect163k1
-  secp224r1:              '1.3.132.0.33',  // secp224r1
   prime192v2:             '1.2.840.10045.3.1.2',  // prime192v2
   brainpoolP160r1:        '1.3.36.3.3.2.8.1.1.1',  // brainpoolP160r1
   brainpoolP192r1:        '1.3.36.3.3.2.8.1.1.3',  // brainpoolP192r1
